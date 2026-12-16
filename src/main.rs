@@ -19,7 +19,7 @@ fn run() -> Result<ExitCode, String> {
         println!("possible deadlock: {}", names.join(" -> "));
         Ok(ExitCode::from(1))
     } else {
-        println!("no lock-order cycle");
+        println!("no lock-order cycle with distinct waiting threads");
         Ok(ExitCode::SUCCESS)
     }
 }

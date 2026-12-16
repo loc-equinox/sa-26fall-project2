@@ -86,8 +86,66 @@ fn a_blocking_self_request_generates_a_self_loop() {
 }
 
 #[test]
-fn single_thread_reversing_lock_order_is_an_allowed_false_positive() {
+fn sequential_reverse_order_in_one_thread_is_not_a_deadlock() {
     let (_, r) = run("main { acquire(A) acquire(B) release(B) release(A) acquire(B) acquire(A) }");
+    assert_eq!(r.lock_graph, [LockSet::from([B]), LockSet::from([A])]);
+    assert!(r.cycle.is_none());
+}
+
+#[test]
+fn opposite_branches_in_one_thread_cannot_wait_for_each_other() {
+    let (_, r) = run("main {
+        if * { acquire(A) acquire(B) } else { acquire(B) acquire(A) }
+    }");
+    assert!(r.cycle.is_none());
+}
+
+#[test]
+fn a_cycle_needs_a_distinct_thread_for_every_edge() {
+    // Three threads occur in the cycle, but only main can supply A->B and C->A.
+    let (_, r) = run("main {
+        acquire(A) acquire(B) release(B) release(A)
+        fork { acquire(B) acquire(C) }
+        fork { acquire(B) acquire(C) }
+        acquire(C) acquire(A)
+    }");
+    assert!(r.cycle.is_none());
+}
+
+#[test]
+fn a_shared_edge_can_use_the_child_when_main_is_needed_for_the_reverse_edge() {
+    let (cfg, r) = run("main {
+        fork { acquire(A) acquire(B) }
+        acquire(A) acquire(B) release(B) release(A)
+        acquire(B) acquire(A)
+    }");
+    let Node::Fork { child_entry, .. } = cfg.nodes()[cfg.entry()] else {
+        panic!("expected fork")
+    };
+    let parent = cfg.thread_of(cfg.entry());
+    let child = cfg.thread_of(child_entry);
+    assert_ne!(parent, child);
+    assert_eq!(r.thread_edges[A.0], [(B, parent), (B, child)].into());
+    assert_eq!(r.thread_edges[B.0], [(A, parent)].into());
+    assert_eq!(r.cycle, Some(vec![A, B, A]));
+}
+
+#[test]
+fn rejecting_a_short_cycle_does_not_hide_a_longer_one() {
+    let (_, r) = run("main {
+        fork { acquire(A) acquire(B) release(B) release(A) acquire(B) acquire(A) }
+        fork { acquire(B) acquire(C) }
+        acquire(C) acquire(A)
+    }");
+    assert_eq!(r.cycle, Some(vec![A, B, C, A]));
+}
+
+#[test]
+fn a_nested_fork_can_deadlock_with_its_parent() {
+    let (_, r) = run("main { fork {
+        fork { acquire(A) acquire(B) }
+        acquire(B) acquire(A)
+    } }");
     assert_eq!(r.cycle, Some(vec![A, B, A]));
 }
 
@@ -102,6 +160,7 @@ fn empty_program_and_empty_blocks_have_no_cycle() {
 
 #[test]
 fn witness_excludes_the_path_leading_into_a_cycle() {
-    let (_, r) = run("main { acquire(A) acquire(B) release(A) acquire(C) release(B) acquire(B) }");
+    let (_, r) =
+        run("main { acquire(A) acquire(B) release(A) fork { acquire(C) acquire(B) } acquire(C) }");
     assert_eq!(r.cycle, Some(vec![B, C, B]));
 }
